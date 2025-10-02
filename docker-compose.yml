@@ -1,0 +1,86 @@
+# Docker Compose configuration for GCal calendar API.
+#
+# Provides PostgreSQL database and web application services
+# with live code reloading, health checks, and production-ready setup.
+
+version: '3.8'
+
+services:
+  db:
+    image: postgres:16
+    container_name: gcal-db
+    environment:
+      POSTGRES_DB: gcal
+      POSTGRES_USER: gcal
+      POSTGRES_PASSWORD: gcal
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gcal -d gcal"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  web:
+    build: 
+      context: .
+      dockerfile: Dockerfile
+    container_name: gcal-web
+    command: >
+      sh -c "
+        echo 'Waiting for database...' &&
+        python manage.py migrate &&
+        echo 'Creating demo user...' &&
+        python manage.py create_demo_user --email demo@example.com --password demo123 --timezone America/Los_Angeles || true &&
+        echo 'Creating token...' &&
+        python manage.py drf_create_token demo@example.com || true &&
+        echo 'Seeding events...' &&
+        python manage.py seed_events --email demo@example.com || true &&
+        echo 'Starting server...' &&
+        python manage.py runserver 0.0.0.0:8000
+      "
+    volumes:
+      - .:/app
+      - static_volume:/app/static
+      - media_volume:/app/media
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgres://gcal:gcal@db:5432/gcal
+      - SECRET_KEY=dev-secret-key-change-in-production
+      - ALLOWED_HOSTS=localhost,127.0.0.1,0.0.0.0,web
+      - DJANGO_LOG_LEVEL=INFO
+      - CSRF_TRUSTED_ORIGINS=http://localhost:8000,http://127.0.0.1:8000,http://web:8000
+      - SECURE_SSL_REDIRECT=false
+      - SESSION_COOKIE_SECURE=false
+      - CSRF_COOKIE_SECURE=false
+      - DEBUG=true
+      - BASE=http://localhost:8000
+    depends_on:
+      db:
+        condition: service_healthy
+    stdin_open: true
+    tty: true
+    restart: unless-stopped
+
+  # Optional: Redis for caching (uncomment if needed)
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: gcal-redis
+  #   ports:
+  #     - "6379:6379"
+  #   restart: unless-stopped
+
+volumes:
+  postgres_data:
+    driver: local
+  static_volume:
+    driver: local
+  media_volume:
+    driver: local

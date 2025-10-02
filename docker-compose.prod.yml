@@ -1,0 +1,87 @@
+# Docker Compose configuration for GCal calendar API - Production.
+#
+# Production-ready setup with nginx reverse proxy, SSL termination,
+# and optimized for production deployment.
+
+version: '3.8'
+
+services:
+  db:
+    image: postgres:16
+    container_name: gcal-db-prod
+    environment:
+      POSTGRES_DB: gcal
+      POSTGRES_USER: gcal
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gcal_prod_password}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
+    volumes:
+      - postgres_data_prod:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gcal -d gcal"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+    networks:
+      - gcal-network
+
+  web:
+    build: 
+      context: .
+      dockerfile: Dockerfile
+    container_name: gcal-web-prod
+    command: >
+      sh -c "
+        python manage.py migrate &&
+        python manage.py collectstatic --noinput &&
+        gunicorn gcal.wsgi:application --bind 0.0.0.0:8000 --workers 3 --timeout 120
+      "
+    volumes:
+      - static_volume_prod:/app/static
+      - media_volume_prod:/app/media
+    environment:
+      - DATABASE_URL=postgres://gcal:${POSTGRES_PASSWORD:-gcal_prod_password}@db:5432/gcal
+      - SECRET_KEY=${SECRET_KEY}
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      - DJANGO_LOG_LEVEL=INFO
+      - CSRF_TRUSTED_ORIGINS=${CSRF_TRUSTED_ORIGINS:-http://localhost}
+      - SECURE_SSL_REDIRECT=true
+      - SESSION_COOKIE_SECURE=true
+      - CSRF_COOKIE_SECURE=true
+      - DEBUG=false
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - gcal-network
+
+  nginx:
+    image: nginx:alpine
+    container_name: gcal-nginx-prod
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./nginx/ssl:/etc/nginx/ssl
+      - static_volume_prod:/var/www/static
+      - media_volume_prod:/var/www/media
+    depends_on:
+      - web
+    restart: unless-stopped
+    networks:
+      - gcal-network
+
+volumes:
+  postgres_data_prod:
+    driver: local
+  static_volume_prod:
+    driver: local
+  media_volume_prod:
+    driver: local
+
+networks:
+  gcal-network:
+    driver: bridge
